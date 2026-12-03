@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+
 import 'ios_vpn_bridge.dart';
 import '../rust/api/core.dart' as rust;
 import '../rust/api/session.dart' as rust_session;
@@ -197,10 +199,29 @@ final class IosEasyTierEngine extends FrbEasyTierEngine {
         return;
       }
       if (status == 'running') {
+        final String raw;
+        try {
+          raw = await IosVpnBridge.watchSnapshot();
+        } on PlatformException catch (error) {
+          // 系统 VPN 可能在状态查询和读取快照之间断开。
+          if (error.code != 'notConnected') rethrow;
+          await Future<void>.delayed(const Duration(seconds: 1));
+          continue;
+        }
+        final snapshot = jsonDecode(raw) as Map<String, dynamic>;
+        final events = snapshot.remove('core_events');
         yield EngineSessionMessage(
           kind: 'snapshot',
-          json: await IosVpnBridge.snapshot(),
+          json: jsonEncode(snapshot),
         );
+        if (events is List) {
+          for (final event in events) {
+            yield EngineSessionMessage(
+              kind: 'core_event',
+              json: jsonEncode(event),
+            );
+          }
+        }
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }

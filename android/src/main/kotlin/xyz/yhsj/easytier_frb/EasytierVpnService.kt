@@ -16,33 +16,38 @@ class EasytierVpnService : VpnService() {
         var self: EasytierVpnService? = null
 
         const val CONFIG_ID = "CONFIG_ID"
-        const val IPV4_ADDR = "IPV4_ADDR"
+        const val ADDRESSES = "ADDRESSES"
         const val ROUTES = "ROUTES"
         const val DNS = "DNS"
         const val MTU = "MTU"
     }
 
-    private lateinit var vpnInterface: ParcelFileDescriptor
+    private var vpnInterface: ParcelFileDescriptor? = null
+    private val retiredInterfaces = mutableListOf<ParcelFileDescriptor>()
     private var configId: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val args = intent?.extras
-        configId = args?.getString(CONFIG_ID)
+        val requestId = args?.getString(CONFIG_ID)
 
-        try {
-            vpnInterface = createVpnInterface(args)
+        val replacement = try {
+            createVpnInterface(args)
         } catch (error: Exception) {
             triggerCallback(
                 "vpn_service_error",
-                mapOf("configId" to configId, "message" to (error.message ?: "VPN 创建失败")),
+                mapOf("configId" to requestId, "message" to (error.message ?: "VPN 创建失败")),
             )
-            stopSelf()
+            if (vpnInterface == null) stopSelf()
             return START_NOT_STICKY
         }
+        val previous = vpnInterface
+        vpnInterface = replacement
+        configId = requestId
+        previous?.let(retiredInterfaces::add)
         triggerCallback(
             "vpn_service_start",
             mapOf(
-                "fd" to vpnInterface.fd,
+                "fd" to replacement.fd,
                 "configId" to (configId ?: ""),
             ),
         )
@@ -64,32 +69,32 @@ class EasytierVpnService : VpnService() {
         super.onRevoke()
     }
 
+    /** 核心切换到新 fd 后，才回收旧 fd。 */
+    fun finishUpdate() {
+        retiredInterfaces.forEach { it.close() }
+        retiredInterfaces.clear()
+    }
+
     private fun disconnect() {
         if (self != this) return
-        if (this::vpnInterface.isInitialized) {
+        finishUpdate()
+        if (vpnInterface != null) {
             triggerCallback(
                 "vpn_service_stop",
                 mapOf("configId" to configId),
             )
-            vpnInterface.close()
+            vpnInterface?.close()
+            vpnInterface = null
         }
         self = null
     }
 
     private fun createVpnInterface(args: Bundle?): ParcelFileDescriptor {
         val mtu = args?.getInt(MTU) ?: 1300
-        val ipv4Addr = args?.getString(IPV4_ADDR) ?: "10.0.0.1/24"
+        val addresses = requireNotNull(args?.getStringArray(ADDRESSES))
         val dns = args?.getString(DNS)
 
-        val ipParts = ipv4Addr.split("/")
-        if (ipParts.size != 2) {
-            throw IllegalArgumentException("Invalid IPv4 addr: $ipv4Addr")
-        }
-
-        val networkCidr = "${networkAddress(ipParts[0], ipParts[1].toInt())}/${ipParts[1]}"
-
-        var routes = mutableListOf(
-            networkCidr,
+        val routes = mutableSetOf(
             "224.0.0.0/4",
             "255.255.255.255/32",
         )
@@ -98,8 +103,12 @@ class EasytierVpnService : VpnService() {
         val builder = Builder()
             .setSession("EasyTier")
             .setBlocking(false)
-            .addAddress(ipParts[0], ipParts[1].toInt())
             .setMtu(mtu)
+
+        for (address in addresses) {
+            val (host, prefix) = address.split("/", limit = 2)
+            builder.addAddress(host, prefix.toInt())
+        }
 
         if (!dns.isNullOrBlank()) {
             builder.addDnsServer(dns)

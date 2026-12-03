@@ -1,6 +1,7 @@
 package xyz.yhsj.easytier_frb
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -18,11 +19,13 @@ class EasytierFrbPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
     private lateinit var channel: MethodChannel
     private lateinit var eventChannel: EventChannel
     private lateinit var activity: Activity
+    private lateinit var applicationContext: Context
     private var activityBinding: ActivityPluginBinding? = null
     private var pendingPrepareResult: MethodChannel.Result? = null
     private var eventSink: EventChannel.EventSink? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        applicationContext = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "easytier_flutter/vpn")
         channel.setMethodCallHandler(this)
         eventChannel = EventChannel(binding.binaryMessenger, "easytier_flutter/vpn_events")
@@ -45,9 +48,13 @@ class EasytierFrbPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
         when (call.method) {
             "prepareVpn" -> prepareVpn(result)
             "startVpn" -> startVpn(call, result)
+            "finishVpnUpdate" -> {
+                EasytierVpnService.self?.finishUpdate()
+                result.success(null)
+            }
             "stopVpn" -> {
                 EasytierVpnService.self?.onRevoke()
-                activity.stopService(Intent(activity, EasytierVpnService::class.java))
+                applicationContext.stopService(Intent(applicationContext, EasytierVpnService::class.java))
                 result.success(null)
             }
             "getDeviceName" -> {
@@ -83,29 +90,28 @@ class EasytierFrbPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
         @Suppress("UNCHECKED_CAST")
         val args = call.arguments as? Map<String, Any?>
         val configId = args?.get("configId") as? String
-        val ipv4Addr = args?.get("ipv4Addr") as? String
-        if (configId.isNullOrBlank() || ipv4Addr.isNullOrBlank()) {
-            result.error("invalid_args", "configId and ipv4Addr are required", null)
+        val addresses = (args?.get("addresses") as? List<*>)?.filterIsInstance<String>()
+        if (configId.isNullOrBlank() || addresses.isNullOrEmpty()) {
+            result.error("invalid_args", "configId and addresses are required", null)
             return
         }
-        if (VpnService.prepare(activity) != null) {
+        if (VpnService.prepare(applicationContext) != null) {
             result.error("need_prepare", "Call prepareVpn first", null)
             return
         }
 
-        EasytierVpnService.self?.onRevoke()
-        val serviceIntent = Intent(activity, EasytierVpnService::class.java).apply {
+        val serviceIntent = Intent(applicationContext, EasytierVpnService::class.java).apply {
             putExtra(EasytierVpnService.CONFIG_ID, configId)
-            putExtra(EasytierVpnService.IPV4_ADDR, ipv4Addr)
-            (args["routes"] as? List<*>)?.filterIsInstance<String>()?.toTypedArray()?.let {
+            putExtra(EasytierVpnService.ADDRESSES, addresses.toTypedArray())
+            (args?.get("routes") as? List<*>)?.filterIsInstance<String>()?.toTypedArray()?.let {
                 putExtra(EasytierVpnService.ROUTES, it)
             }
-            (args["mtu"] as? Int)?.let { putExtra(EasytierVpnService.MTU, it) }
-            (args["dns"] as? String)?.takeIf { it.isNotBlank() }?.let {
+            (args?.get("mtu") as? Int)?.let { putExtra(EasytierVpnService.MTU, it) }
+            (args?.get("dns") as? String)?.takeIf { it.isNotBlank() }?.let {
                 putExtra(EasytierVpnService.DNS, it)
             }
         }
-        activity.startService(serviceIntent)
+        applicationContext.startService(serviceIntent)
         result.success(null)
     }
 

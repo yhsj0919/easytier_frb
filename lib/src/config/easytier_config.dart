@@ -235,7 +235,7 @@ final class EasyTierConfig {
 /// EasyTier 核心运行开关，对应 TOML 的 `[flags]`。
 ///
 /// 字段为 `null` 时不会写入 TOML，而是使用 EasyTier 上游默认值。
-/// 下方标注的默认值对应本插件当前使用的 EasyTier 2.6.4。
+/// 下方标注的是常用配置的默认值。
 final class EasyTierFlags {
   const EasyTierFlags({
     this.defaultProtocol,
@@ -649,21 +649,62 @@ final class EasyTierAcl {
 /// VPN Portal 配置，允许 WireGuard 客户端接入 EasyTier 网络。
 final class EasyTierVpnPortal {
   const EasyTierVpnPortal({
-    required this.clientCidr,
     required this.wireGuardListen,
+    @Deprecated('EasyTier 2.7.1 请改用 clients 为每个客户端指定地址。') this.clientCidr = '',
+    this.clients = const [],
+    this.wireGuardPrivateKey,
+    this.enabled,
   });
 
-  /// 分配给 WireGuard 客户端的地址池，例如 `10.14.14.0/24`。
+  /// 旧版 WireGuard 地址池，仅用于保留旧调用的迁移入口。
   final String clientCidr;
 
   /// WireGuard 服务监听地址，例如 `0.0.0.0:11010`。
   final String wireGuardListen;
 
+  /// 获准接入的客户端及各自的虚拟地址。
+  final List<EasyTierVpnPortalClient> clients;
+
+  /// 可选的服务端 WireGuard 私钥。
+  final String? wireGuardPrivateKey;
+
+  /// 是否开启入口，省略时使用核心默认值。
+  final bool? enabled;
+
   String toToml() => <String>[
     '[vpn_portal_config]',
-    'client_cidr = ${_string(clientCidr)}',
     'wireguard_listen = ${_string(wireGuardListen)}',
+    if (wireGuardPrivateKey case final key?)
+      'wireguard_private_key = ${_string(key)}',
+    if (enabled != null) 'enabled = $enabled',
+    if (clients.isEmpty && clientCidr.isNotEmpty)
+      'client_cidr = ${_string(clientCidr)}',
+    for (final client in clients) ...[
+      '',
+      '[[vpn_portal_config.clients]]',
+      'name = ${_string(client.name)}',
+      'virtual_ip = ${_string(client.virtualIp)}',
+      if (client.groups.isNotEmpty) 'groups = ${_strings(client.groups)}',
+    ],
   ].join('\n');
+}
+
+/// 通过 WireGuard 入口接入的客户端配置。
+final class EasyTierVpnPortalClient {
+  const EasyTierVpnPortalClient({
+    required this.name,
+    required this.virtualIp,
+    this.groups = const [],
+  });
+
+  /// 客户端在 Portal 内的名称。
+  final String name;
+
+  /// 分配给客户端的虚拟地址和前缀，例如 `10.14.14.2/24`。
+  final String virtualIp;
+
+  /// 客户端所属的 ACL 组。
+  final List<String> groups;
 }
 
 /// 端口转发协议。

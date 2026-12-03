@@ -294,15 +294,7 @@ final class EasyTierSession {
     switch (message.kind) {
       case 'snapshot':
         try {
-          final next = _applySnapshot(message.json);
-          if (next.errorMessage case final error?) {
-            _setStatus(
-              EasyTierSessionStatus.failed,
-              failure: classifyCoreStartFailure(error),
-            );
-          } else if (state.status == EasyTierSessionStatus.starting) {
-            _setStatus(EasyTierSessionStatus.running);
-          }
+          _applySnapshot(message.json);
         } catch (error) {
           _handleEngineError(error);
         }
@@ -318,6 +310,21 @@ final class EasyTierSession {
   EasyTierSessionSnapshot _applySnapshot(String raw) {
     final next = EasyTierSessionSnapshot.fromJson(raw);
     _snapshot.value = next;
+    final status = state.status;
+    if (status != EasyTierSessionStatus.stopping &&
+        status != EasyTierSessionStatus.stopped) {
+      if (next.errorMessage case final error?) {
+        if (status != EasyTierSessionStatus.failed) {
+          _setStatus(
+            EasyTierSessionStatus.failed,
+            failure: classifyCoreStartFailure(error),
+          );
+        }
+      } else if (status == EasyTierSessionStatus.starting &&
+          (next.coreRunning ?? true)) {
+        _setStatus(EasyTierSessionStatus.running);
+      }
+    }
     _snapshotController.add(next);
     _connectionInfoController.add(connectionInfo);
     _eventController.add(

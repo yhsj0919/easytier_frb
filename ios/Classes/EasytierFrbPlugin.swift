@@ -59,14 +59,15 @@ public final class EasytierFrbPlugin: NSObject, FlutterPlugin {
                 result(nil)
             case "status":
                 result(self.status(manager.connection.status))
-            case "snapshot":
+            case "snapshot", "watchSnapshot":
                 guard manager.connection.status == .connected,
                       let session = manager.connection as? NETunnelProviderSession else {
                     result(FlutterError(code: "notConnected", message: "系统 VPN 尚未连接。", details: nil))
                     return
                 }
                 do {
-                    try session.sendProviderMessage(Data("snapshot".utf8)) { data in
+                    let request = call.method == "watchSnapshot" ? "watch_snapshot" : "snapshot"
+                    try session.sendProviderMessage(Data(request.utf8)) { data in
                         guard let data = data, let json = String(data: data, encoding: .utf8) else {
                             result(FlutterError(code: "emptyResponse", message: "VPN 扩展未返回状态。", details: nil))
                             return

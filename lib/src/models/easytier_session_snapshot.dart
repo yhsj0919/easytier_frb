@@ -10,6 +10,7 @@ final class EasyTierSessionSnapshot {
     this.virtualIpv4 = '',
     this.deviceName = '',
     this.peerCount = 0,
+    this.coreRunning,
     this.errorMessage,
     this.localNode = const EasyTierNodeInfo(),
     this.routes = const [],
@@ -27,6 +28,7 @@ final class EasyTierSessionSnapshot {
       return EasyTierSessionSnapshot(
         receivedAt: DateTime.now(),
         rawJson: source,
+        coreRunning: false,
       );
     }
     if (decoded is! Map) {
@@ -44,6 +46,9 @@ final class EasyTierSessionSnapshot {
     return EasyTierSessionSnapshot(
       receivedAt: DateTime.now(),
       rawJson: source,
+      coreRunning: map['running'] is bool
+          ? map['running'] as bool
+          : (map.isEmpty ? false : null),
       virtualIpv4: _string(
         map['virtual_ipv4_host'],
         fallback: node.virtualIpv4,
@@ -84,6 +89,9 @@ final class EasyTierSessionSnapshot {
 
   /// 核心报告的直连对端数量。
   final int peerCount;
+
+  /// 核心实例是否正在运行，旧版非空快照未报告状态时为 `null`。
+  final bool? coreRunning;
 
   /// 包含本机、直连节点和中继可达节点的在线节点总数。
   int get onlineNodeCount => onlineNodes.length;

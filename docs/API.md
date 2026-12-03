@@ -380,8 +380,10 @@ await easyTier.shutdown();
 移动平台是否能同时运行多个系统 VPN 会受到操作系统限制。插件不会静默切换或
 覆盖已有会话，失败时会通过异常或会话状态明确报告。
 
-Android 当前只允许一个系统 VPN 会话。Windows 多组网并行及单会话停止、重启
-隔离已通过实测。完整结果见 [测试记录](TESTING.md)。
+Android 的多个组网共用一个系统 VPN，仍然通过同一个 `EasyTier` 管理器多次调用
+`startToml` 或 `startAndWait`。每个组网返回独立的会话和状态监听，调用
+`session.stop()` 只停止该组网。虚拟网段或代理路由重叠时，通过错误流和启动异常报告。
+各平台实测结果见 [测试记录](TESTING.md)。
 
 ## 对象生命周期
 

@@ -165,8 +165,14 @@ void main() {
         ipv6PublicAddressPrefix: '2001:db8:1::/64',
         mappedListeners: ['tcp://203.0.113.10:11010'],
         vpnPortal: EasyTierVpnPortal(
-          clientCidr: '10.14.14.0/24',
           wireGuardListen: '0.0.0.0:11011',
+          clients: [
+            EasyTierVpnPortalClient(
+              name: 'phone',
+              virtualIp: '10.14.14.2/24',
+              groups: ['staff'],
+            ),
+          ],
         ),
         portForwards: [
           EasyTierPortForward(
@@ -231,7 +237,11 @@ void main() {
       expect(toml, contains('stun_servers = []'));
       expect(toml, contains('stun_servers_v6 = ["stun://[2001:db8::1]:3478"]'));
       expect(toml, contains('[vpn_portal_config]'));
-      expect(toml, contains('client_cidr = "10.14.14.0/24"'));
+      expect(toml, isNot(contains('client_cidr')));
+      expect(toml, contains('[[vpn_portal_config.clients]]'));
+      expect(toml, contains('name = "phone"'));
+      expect(toml, contains('virtual_ip = "10.14.14.2/24"'));
+      expect(toml, contains('groups = ["staff"]'));
       expect(toml, contains('[[port_forward]]'));
       expect(toml, contains('proto = "udp"'));
       expect(toml, contains('[secure_mode]'));
@@ -297,6 +307,23 @@ void main() {
 
       expect(session.isRunning, isTrue);
       expect(session.virtualIpv4, '10.126.0.1');
+    });
+
+    test('空快照和未运行快照不会提前结束启动状态', () async {
+      final engine = _FakeEngine()..snapshotJson = 'null';
+      final easyTier = EasyTier.withEngine(engine);
+      addTearDown(easyTier.dispose);
+      final session = await easyTier.startToml('instance_name = "test"');
+      await session.refresh();
+      expect(session.state.status, EasyTierSessionStatus.starting);
+
+      engine.snapshotJson = '{"running":false,"virtual_ipv4_host":"10.1.0.1"}';
+      await session.refresh();
+      expect(session.state.status, EasyTierSessionStatus.starting);
+
+      engine.snapshotJson = '{"running":true,"virtual_ipv4_host":"10.1.0.1"}';
+      await session.refresh();
+      expect(session.state.status, EasyTierSessionStatus.running);
     });
 
     test('等待虚拟 IP 超时会返回明确错误并保留会话', () async {

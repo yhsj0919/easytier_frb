@@ -1,5 +1,6 @@
 use crate::frb_generated::StreamSink;
 use easytier::common::global_ctx::GlobalCtxEvent;
+use easytier::instance::factory::subscribe_native_instance_event;
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -12,18 +13,12 @@ pub struct CoreSessionMessage {
     pub json: String,
 }
 
-fn event_receiver(instance_id: &Uuid) -> Option<easytier::common::global_ctx::EventBusSubscriber> {
+pub(crate) fn event_receiver(
+    instance_id: &Uuid,
+) -> Option<easytier::common::global_ctx::EventBusSubscriber> {
     instance_manager()
-        .iter()
-        .find(|item| item.key() == instance_id)
-        .and_then(|item| item.value().subscribe_event())
-}
-
-fn stop_notifier(instance_id: &Uuid) -> Option<std::sync::Arc<tokio::sync::Notify>> {
-    instance_manager()
-        .iter()
-        .find(|item| item.key() == instance_id)
-        .and_then(|item| item.value().get_stop_notifier())
+        .instance(*instance_id)
+        .and_then(|instance| subscribe_native_instance_event(&instance))
 }
 
 fn message(kind: &str, value: serde_json::Value) -> CoreSessionMessage {
@@ -49,7 +44,7 @@ fn core_event_needs_snapshot(event: &GlobalCtxEvent) -> bool {
 }
 
 async fn running_info_json(instance_id: &Uuid) -> String {
-    let Some(info) = instance_manager().get_network_info(instance_id).await else {
+    let Some(info) = instance_manager().network_info(*instance_id).await else {
         return "null".to_owned();
     };
 
@@ -78,6 +73,8 @@ async fn running_info_json(instance_id: &Uuid) -> String {
         "peer_route_pairs": info.peer_route_pairs,
         "peer_count": info.peers.len(),
         "error_msg": info.error_msg,
+        // 上游在 Starting 阶段也可能报告 running，节点快照已就绪后才发布运行状态。
+        "running": info.running && info.my_node_info.is_some(),
     })
     .to_string()
 }
@@ -95,86 +92,55 @@ pub async fn watch_session(instance_id: String, sink: StreamSink<CoreSessionMess
         return;
     };
 
-    let Some(mut events) = event_receiver(&id) else {
-        let snapshot = running_info_json(&id).await;
-        let _ = push(
-            &sink,
-            CoreSessionMessage {
-                kind: "snapshot".to_owned(),
-                json: snapshot,
-            },
-        );
-        let _ = push(&sink, message("stopped", json!(null)));
-        return;
-    };
-
-    let snapshot = running_info_json(&id).await;
-    if !push(
-        &sink,
-        CoreSessionMessage {
-            kind: "snapshot".to_owned(),
-            json: snapshot,
-        },
-    ) {
-        return;
-    }
-
-    let stopped = stop_notifier(&id);
+    let mut events = event_receiver(&id);
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
-        if !instance_manager().list_network_instance_ids().contains(&id) {
-            let _ = push(&sink, message("stopped", json!(null)));
-            break;
-        }
-
         tokio::select! {
-            _ = async {
-                if let Some(notifier) = stopped.as_ref() {
-                    notifier.notified().await;
-                } else {
-                    std::future::pending::<()>().await;
+            biased;
+            _ = tick.tick() => {
+                let snapshot = running_info_json(&id).await;
+                let stopped = instance_manager().instance(id).is_none()
+                    || instance_manager().failed_instance_ids().contains(&id);
+                if !push(&sink, CoreSessionMessage { kind: "snapshot".into(), json: snapshot }) {
+                    break;
+                }
+                if stopped {
+                    let _ = push(&sink, message("stopped", json!(null)));
+                    break;
+                }
+                if events.is_none() {
+                    events = event_receiver(&id);
+                }
+            }
+            event = async {
+                match events.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
                 }
             } => {
-                let _ = push(&sink, message("stopped", json!(null)));
-                break;
-            }
-            event = events.recv() => {
                 match event {
                     Ok(event) => {
-                        let event_json = serde_json::to_value(&event).unwrap_or(serde_json::Value::Null);
-                        if !push(&sink, message("core_event", event_json)) {
-                            break;
+                        if let Ok(value) = serde_json::to_value(&event) {
+                            if !push(&sink, message("core_event", value)) {
+                                break;
+                            }
                         }
                         if core_event_needs_snapshot(&event) {
                             let snapshot = running_info_json(&id).await;
-                            if !push(&sink, CoreSessionMessage { kind: "snapshot".to_owned(), json: snapshot }) {
+                            if !push(&sink, CoreSessionMessage { kind: "snapshot".into(), json: snapshot }) {
                                 break;
                             }
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        if let Some(replacement) = event_receiver(&id) {
-                            events = replacement;
-                        } else {
-                            events = events.resubscribe();
-                        }
                         let snapshot = running_info_json(&id).await;
-                        if !push(&sink, CoreSessionMessage { kind: "snapshot".to_owned(), json: snapshot }) {
+                        if !push(&sink, CoreSessionMessage { kind: "snapshot".into(), json: snapshot }) {
                             break;
                         }
                     }
-                    Err(RecvError::Closed) => {
-                        let _ = push(&sink, message("stopped", json!(null)));
-                        break;
-                    }
-                }
-            }
-            _ = tick.tick() => {
-                let snapshot = running_info_json(&id).await;
-                if !push(&sink, CoreSessionMessage { kind: "snapshot".to_owned(), json: snapshot }) {
-                    break;
+                    Err(RecvError::Closed) => events = None,
                 }
             }
         }

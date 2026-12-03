@@ -1,5 +1,8 @@
 ## 0.0.1
 
+- 将内嵌 EasyTier 核心升级到 v2.7.1 预发布版。
+- Android 接入共享 VPN，支持同时管理多个网段互不重叠的组网。
+
 - 建立全新的 Flutter Rust Bridge 工程。
 - 接入 EasyTier v2.6.4 核心。
 - 支持通过 TOML 启动和管理多个网络会话。

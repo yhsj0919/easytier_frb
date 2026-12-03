@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../config/easytier_config.dart';
 import '../models/easytier_exception.dart';
 import '../models/easytier_preflight.dart';
-import '../models/easytier_session_snapshot.dart';
+import '../rust/api/core.dart' as rust;
 import '../rust/frb_generated.dart';
 import '../session/easytier_session.dart';
 import 'easytier_engine.dart';
@@ -56,6 +57,20 @@ final class EasyTier extends ChangeNotifier {
   bool _disposed = false;
   bool _shuttingDown = false;
   Future<void>? _shutdownOperation;
+  Future<void> _androidVpnOperation = Future<void>.value();
+  final Set<String> _androidTunMembers = {};
+  Timer? _androidRouteTimer;
+  String? _installedAndroidConfig;
+  bool _androidRefreshPending = false;
+
+  Future<T> _serializeAndroidVpn<T>(Future<T> Function() operation) {
+    final result = _androidVpnOperation.then((_) => operation());
+    _androidVpnOperation = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
 
   /// 当前内嵌 EasyTier 核心的版本号。
   String get coreVersion => _engine.version;
@@ -110,7 +125,19 @@ final class EasyTier extends ChangeNotifier {
         // 事件流仍会继续更新；暂时没有快照不应阻止会话恢复。
       }
     }
-    if (restored.isNotEmpty) notifyListeners();
+    if (restored.isNotEmpty) {
+      if (PlatformVpn.isRequired) {
+        final config = jsonDecode(
+          await rust.androidSharedTun(instanceIds: _sessions.keys.toList()),
+        ) as Map<String, dynamic>;
+        _androidTunMembers.addAll(
+          List<String>.from(config['instance_ids'] as List),
+        );
+        _installedAndroidConfig = jsonEncode(config);
+        _watchAndroidRoutes();
+      }
+      notifyListeners();
+    }
     return List.unmodifiable(restored);
   }
 
@@ -184,7 +211,9 @@ final class EasyTier extends ChangeNotifier {
   Future<EasyTierSession> start(EasyTierConfig config) async {
     _ensureUsable();
     try {
-      return await _start(config);
+      return await (PlatformVpn.isRequired
+          ? _serializeAndroidVpn(() => _start(config))
+          : _start(config));
     } on EasyTierException catch (error) {
       _publishError(error);
       rethrow;
@@ -208,14 +237,9 @@ final class EasyTier extends ChangeNotifier {
     }
     final toml = check.toml;
 
-    if (PlatformVpn.isRequired) {
-      if (_sessions.isNotEmpty) {
-        throw const EasyTierException(
-          code: EasyTierErrorCode.platformSessionLimit,
-          message: 'Android 同一时间只能运行一个系统 VPN 会话。',
-          recoverable: true,
-        );
-      }
+    final needsAndroidTun =
+        PlatformVpn.isRequired && _engine.configRequiresTun(toml);
+    if (needsAndroidTun) {
       final granted = await PlatformVpn.prepare();
       if (!granted) {
         throw const EasyTierException(
@@ -228,10 +252,7 @@ final class EasyTier extends ChangeNotifier {
 
     final String instanceId;
     try {
-      instanceId = await _engine.startFromToml(
-        toml,
-        forceNoTun: PlatformVpn.isRequired,
-      );
+      instanceId = await _engine.startFromToml(toml, forceNoTun: false);
     } catch (error) {
       throw classifyCoreStartFailure(error);
     }
@@ -255,9 +276,12 @@ final class EasyTier extends ChangeNotifier {
     _sessions[instanceId] = session;
     notifyListeners();
 
-    if (PlatformVpn.isRequired) {
+    if (needsAndroidTun) {
       try {
-        await _attachAndroidVpn(session, toml);
+        await _waitForAndroidAddress(session);
+        await _applyAndroidVpn([..._androidTunMembers, instanceId]);
+        _androidTunMembers.add(instanceId);
+        _watchAndroidRoutes();
       } catch (error) {
         await _engine.stopInstance(instanceId);
         session.markStopped();
@@ -310,12 +334,23 @@ final class EasyTier extends ChangeNotifier {
   }
 
   Future<void> _stopAll() async {
+    if (PlatformVpn.isRequired) {
+      return _serializeAndroidVpn(_stopAllSessions);
+    }
+    await _stopAllSessions();
+  }
+
+  Future<void> _stopAllSessions() async {
     final active = _sessions.values.toList();
     for (final session in active) {
       session.markStopping();
     }
     try {
       await _engine.stopAllInstances();
+      _androidTunMembers.clear();
+      _androidRouteTimer?.cancel();
+      _androidRouteTimer = null;
+      _installedAndroidConfig = null;
       for (final session in active) {
         session.markStopped();
       }
@@ -347,68 +382,121 @@ final class EasyTier extends ChangeNotifier {
     return startAndWait(config, timeout: timeout);
   }
 
-  Future<void> _attachAndroidVpn(
-    EasyTierSession session,
-    String originalToml,
-  ) async {
-    final configuredIpv4 = RegExp(
-      r'^\s*ipv4\s*=\s*"([^"]+)"',
-      multiLine: true,
-    ).firstMatch(originalToml)?.group(1);
-    final configuredHost = configuredIpv4?.split('/').first.trim() ?? '';
+  Future<void> _waitForAndroidAddress(EasyTierSession session) async {
     final deadline = DateTime.now().add(const Duration(seconds: 15));
-    EasyTierSessionSnapshot? snapshot;
-    var ipv4 = '';
-
     while (DateTime.now().isBefore(deadline)) {
-      snapshot = await session.refresh();
+      final snapshot = await session.refresh();
       if (snapshot.errorMessage case final error?) {
         throw classifyCoreStartFailure(error);
       }
-      ipv4 = snapshot.virtualIpv4;
-      if (ipv4.isEmpty || ipv4 == '0.0.0.0') ipv4 = configuredHost;
-      if (ipv4.isNotEmpty && ipv4 != '0.0.0.0') break;
+      final ip = snapshot.virtualIpv4;
+      if (ip.isNotEmpty && ip != '0.0.0.0') return;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
+    throw const EasyTierException(
+      code: EasyTierErrorCode.coreStartFailed,
+      message: '等待虚拟 IP 超时，请检查 peer 地址、网络连接和 DHCP 配置。',
+      recoverable: true,
+    );
+  }
 
-    if (ipv4.isEmpty || ipv4 == '0.0.0.0') {
-      throw const EasyTierException(
-        code: EasyTierErrorCode.coreStartFailed,
-        message: '组网启动超时，尚未获取虚拟 IP。请先检查服务器地址（peer）是否正确、网络是否可用；服务器可连接时，再检查组网配置和 DHCP。',
-        recoverable: true,
-      );
-    }
-
-    final cidr = configuredIpv4?.contains('/') == true
-        ? configuredIpv4!
-        : '$ipv4/24';
-    final fdReady = PlatformVpn.events
-        .where(
-          (event) =>
-              event['event'] == 'vpn_service_start' ||
-              event['event'] == 'vpn_service_error',
-        )
-        .map((event) {
-          final data = Map<String, dynamic>.from(event['data'] as Map);
-          if (data['configId']?.toString() == session.instanceId &&
-              event['event'] == 'vpn_service_error') {
-            throw StateError('Android VPN 创建失败：${data['message']}');
+  void _watchAndroidRoutes() {
+    if (_androidTunMembers.isEmpty) return;
+    _androidRouteTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_androidRefreshPending || _shuttingDown) return;
+      _androidRefreshPending = true;
+      unawaited(
+        _serializeAndroidVpn(() async {
+          try {
+            if (!_disposed && _androidTunMembers.isNotEmpty) {
+              await _applyAndroidVpn(
+                _androidTunMembers.toList(),
+                refresh: true,
+              );
+            }
+          } catch (error) {
+            _publishError(classifyCoreStartFailure(error));
+          } finally {
+            _androidRefreshPending = false;
           }
-          return data;
-        })
-        .firstWhere(
-          (data) => data['configId']?.toString() == session.instanceId,
-        )
-        .timeout(const Duration(seconds: 15));
+        }),
+      );
+    });
+  }
 
-    await PlatformVpn.start(instanceId: session.instanceId, ipv4Cidr: cidr);
-    final data = await fdReady;
-    final fd = data['fd'];
-    if (fd is! int) {
-      throw StateError('VpnService 没有返回有效的 TUN fd。');
+  Future<void> _applyAndroidVpn(
+    List<String> ids, {
+    bool refresh = false,
+  }) async {
+    if (ids.isEmpty) {
+      _androidRouteTimer?.cancel();
+      _androidRouteTimer = null;
+      _installedAndroidConfig = null;
+      await PlatformVpn.stop();
+      return;
     }
-    await _engine.setTunFd(session.instanceId, fd);
-    await session.refresh();
+    Map<String, dynamic> decode(String result) =>
+        jsonDecode(result) as Map<String, dynamic>;
+
+    void checkMembers(Map<String, dynamic> config) {
+      final rejected = config['rejected'] as List;
+      if (rejected.isNotEmpty) {
+        final details = rejected.map((item) => item['error']).join('\n');
+        throw EasyTierException(
+          code: EasyTierErrorCode.resourceConflict,
+          message: '无法加入共享 VPN，请检查虚拟网段和代理路由是否重叠。',
+          technicalDetails: details,
+          recoverable: true,
+        );
+      }
+    }
+
+    final config = decode(await rust.androidSharedTun(instanceIds: ids));
+    final encoded = jsonEncode(config);
+    if (encoded == _installedAndroidConfig) return;
+    if (refresh && (config['rejected'] as List).isNotEmpty) return;
+    checkMembers(config);
+    final addresses = List<String>.from(config['addresses'] as List);
+    final routes = List<String>.from(config['routes'] as List);
+    await _installAndroidVpn(
+      ids,
+      addresses,
+      routes,
+      config['dns'] as String?,
+      checkMembers,
+    );
+    _installedAndroidConfig = encoded;
+  }
+
+  Future<void> _installAndroidVpn(
+    List<String> ids,
+    List<String> addresses,
+    List<String> routes,
+    String? dns,
+    void Function(Map<String, dynamic>) checkMembers,
+  ) async {
+    final fd = await PlatformVpn.start(
+      addresses: addresses,
+      routes: routes,
+      dns: dns,
+    );
+    try {
+      checkMembers(
+        jsonDecode(await rust.androidSharedTun(instanceIds: ids, fd: fd))
+            as Map<String, dynamic>,
+      );
+    } catch (_) {
+      _installedAndroidConfig = null;
+      final previous = _androidTunMembers.where(_sessions.containsKey).toList();
+      if (previous.isEmpty || previous.toSet().containsAll(ids)) {
+        await PlatformVpn.stop();
+      } else {
+        await _applyAndroidVpn(previous);
+      }
+      rethrow;
+    } finally {
+      await PlatformVpn.finishUpdate();
+    }
   }
 
   Future<String> _loadAndValidate(EasyTierConfig config) async {
@@ -526,7 +614,17 @@ final class EasyTier extends ChangeNotifier {
 
   void _removeStoppedSession(EasyTierSession session) {
     if (_sessions.remove(session.instanceId) != null) {
-      if (PlatformVpn.isRequired) unawaited(PlatformVpn.stop());
+      if (_androidTunMembers.remove(session.instanceId)) {
+        unawaited(
+          _serializeAndroidVpn(() async {
+            try {
+              await _applyAndroidVpn(_androidTunMembers.toList());
+            } catch (error) {
+              _publishError(classifyCoreStartFailure(error));
+            }
+          }),
+        );
+      }
       notifyListeners();
     }
   }
@@ -550,6 +648,7 @@ final class EasyTier extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _androidRouteTimer?.cancel();
     final existing = _sessions.values.toList();
     _sessions.clear();
     for (final session in existing) {

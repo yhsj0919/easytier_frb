@@ -59,6 +59,10 @@ fn main() {
 
     #[cfg(all(windows, target_env = "msvc"))]
     {
+        // 构建脚本在宿主上执行，Android 交叉编译不能覆盖 Windows 运行库。
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+            return;
+        }
         let lib_dir = third_party_lib_dir(&root);
         if lib_dir.join("Packet.lib").is_file() {
             let native = lib_dir.display().to_string().replace('\\', "/");

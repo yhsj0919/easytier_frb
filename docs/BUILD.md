@@ -107,7 +107,7 @@ cargokit 实现见 `rust_builder/cargokit/build_tool/lib/src/android_environment
 `rust/Cargo.toml` 中 `easytier` 为 **git 依赖**（非 crates.io），首次编译会从 GitHub 拉取指定 revision 的源码：
 
 ```toml
-easytier = { git = "https://github.com/EasyTier/EasyTier.git", rev = "8428a89d2dabc94c97d370ec607c6ca142473626", ... }
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", ... }
 ```
 
 请保证：

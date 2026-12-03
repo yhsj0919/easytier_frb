@@ -47,6 +47,13 @@ Future<String> startFromToml({
 Future<void> setTunFd({required String instanceId, required int fd}) =>
     RustLib.instance.api.crateApiCoreSetTunFd(instanceId: instanceId, fd: fd);
 
+/// 查询 Android 共享网卡配置，或将新网卡交给指定的一组实例。
+Future<String> androidSharedTun({required List<String> instanceIds, int? fd}) =>
+    RustLib.instance.api.crateApiCoreAndroidSharedTun(
+      instanceIds: instanceIds,
+      fd: fd,
+    );
+
 /// 停止一个 EasyTier 网络实例。
 Future<void> stopInstance({required String instanceId}) =>
     RustLib.instance.api.crateApiCoreStopInstance(instanceId: instanceId);

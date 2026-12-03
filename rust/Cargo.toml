@@ -14,8 +14,9 @@ serde_json = "1.0"
 toml = "0.8.12"
 tokio = { version = "1.48", features = ["rt-multi-thread", "sync", "macros"] }
 uuid = { version = "1.18", features = ["v4"] }
-easytier = { git = "https://github.com/EasyTier/EasyTier.git", rev = "8428a89d2dabc94c97d370ec607c6ca142473626", default-features = false, features = [
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", rev = "0d9c52b169dc2112687ddefcf571cd01d383193c", default-features = false, features = [
     "wireguard",
+    "management",
     "websocket",
     "quic",
     "tun",

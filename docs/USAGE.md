@@ -101,7 +101,11 @@ await easyTier.stopAll();
 
 新配置先校验，再停止旧会话并启动新会话。请保存重启返回值。重启不是热更新，启动失败不会自动回滚。各组网应避免虚拟 IP、网段和显式监听端口冲突。
 
-Android 当前只允许一个系统 VPN 会话，第二次启动会明确报错。返回桌面时不要停止组网。重新创建页面时，`EasyTier.initialize()` 会接管仍在同一进程内运行的原生实例，从 `easyTier.sessions` 恢复显示，不需要重复启动。
+Android 可以在同一个 `EasyTier` 管理器中启动多个组网，共用一个系统 VPN。各组网的虚拟网段和代理路由需要互不重叠。返回桌面时不要停止组网。重新创建页面时，`EasyTier.initialize()` 会接管仍在同一进程内运行的原生实例，从 `easyTier.sessions` 恢复显示，不需要重复启动。
+
+从 2.6.x 升级时，WireGuard Portal 的 `client_cidr` 地址池需要迁移。使用
+`EasyTierVpnPortal.clients` 为每个客户端填写名称和虚拟地址，保存后重新导出
+客户端配置。使用 TOML 时，对应的配置项为 `[[vpn_portal_config.clients]]`。
 
 进程被强制结束后，内存中的核心实例无法恢复，需要用持久化配置重新启动。`dispose()` 只释放 Dart 监听资源，不代表停止组网。
 

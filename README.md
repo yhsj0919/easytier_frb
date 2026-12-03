@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-- EasyTier 核心：`v2.6.4`，固定到提交 `8428a89d2dabc94c97d370ec607c6ca142473626`。
+- EasyTier 核心：`v2.7.1`（上游预发布），固定到提交 `0d9c52b169dc2112687ddefcf571cd01d383193c`。
 - 桥接层：`flutter_rust_bridge 2.13.0`。
 - 日常配置使用类型化 `EasyTierConfig`；支持生成 TOML，并保留原始 TOML 和文件高级入口。
 - 支持在同一进程中并行运行多个 EasyTier 会话。

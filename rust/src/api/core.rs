@@ -1,15 +1,16 @@
 use easytier::common::config::{ConfigFileControl, ConfigLoader, TomlConfigLoader};
-use easytier::instance_manager::NetworkInstanceManager;
+use easytier::instance::factory::{native_instance_manager_with_runtime, NativeInstanceManager};
 use lazy_static::lazy_static;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 lazy_static! {
     static ref RUNTIME: Runtime = Runtime::new().expect("failed to create EasyTier runtime");
-    static ref MANAGER: NetworkInstanceManager = NetworkInstanceManager::new();
+    static ref MANAGER: NativeInstanceManager =
+        native_instance_manager_with_runtime(RUNTIME.handle().clone());
 }
 
-pub(crate) fn instance_manager() -> &'static NetworkInstanceManager {
+pub(crate) fn instance_manager() -> &'static NativeInstanceManager {
     &MANAGER
 }
 
@@ -92,9 +93,7 @@ fn has_platform_tun_privileges() -> bool {
     use std::{ffi::c_void, mem::size_of};
     use windows_sys::Win32::{
         Foundation::CloseHandle,
-        Security::{
-            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-        },
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
 
@@ -136,9 +135,8 @@ pub fn start_from_toml(toml: String, force_no_tun: bool) -> Result<String, Strin
         flags.no_tun = true;
         config.set_flags(flags);
     }
-    let instance_id = config.get_id();
-    MANAGER
-        .run_network_instance(config, false, ConfigFileControl::STATIC_CONFIG)
+    let instance_id = MANAGER
+        .run_network_instance(config, ConfigFileControl::STATIC_CONFIG)
         .map_err(|error| format!("failed to start EasyTier instance: {error}"))?;
     Ok(instance_id.to_string())
 }
@@ -147,26 +145,51 @@ pub fn start_from_toml(toml: String, force_no_tun: bool) -> Result<String, Strin
 pub fn set_tun_fd(instance_id: String, fd: i32) -> Result<(), String> {
     let id = parse_instance_id(&instance_id)?;
     MANAGER
-        .set_tun_fd(&id, fd)
+        .attach_tun_fd(id, fd)
         .map_err(|error| format!("failed to set TUN fd: {error}"))
+}
+
+/// 查询 Android 共享网卡配置，或将新网卡交给指定的一组实例。
+#[allow(unused_variables)]
+pub async fn android_shared_tun(
+    instance_ids: Vec<String>,
+    fd: Option<i32>,
+) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        use easytier::instance::factory::{attach_mobile_tun_fd, get_mobile_tun_config};
+        let ids = instance_ids
+            .iter()
+            .map(|id| parse_instance_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let config = match fd {
+            Some(fd) => attach_mobile_tun_fd(&MANAGER, fd, Some(&ids))
+                .await
+                .map_err(|error| format!("{error:#}"))?,
+            None => get_mobile_tun_config(&MANAGER, &ids).await,
+        };
+        serde_json::to_string(&config).map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    Err("共享 TUN 入口仅供 Android 使用".into())
 }
 /// 停止一个 EasyTier 网络实例。
 pub fn stop_instance(instance_id: String) -> Result<(), String> {
     let id = parse_instance_id(&instance_id)?;
-    MANAGER
-        .delete_network_instance(vec![id])
+    RUNTIME
+        .block_on(MANAGER.delete_network_instances([id]))
         .map(|_| ())
         .map_err(|error| format!("failed to stop EasyTier instance: {error}"))
 }
 
 /// 停止当前插件进程拥有的全部 EasyTier 网络实例。
 pub fn stop_all_instances() -> Result<(), String> {
-    let ids = MANAGER.list_network_instance_ids();
+    let ids = MANAGER.instance_ids();
     if ids.is_empty() {
         return Ok(());
     }
-    MANAGER
-        .delete_network_instance(ids)
+    RUNTIME
+        .block_on(MANAGER.delete_network_instances(ids))
         .map(|_| ())
         .map_err(|error| format!("failed to stop EasyTier instances: {error}"))
 }
@@ -177,14 +200,14 @@ pub fn is_instance_running(instance_id: String) -> bool {
     let Ok(id) = parse_instance_id(&instance_id) else {
         return false;
     };
-    MANAGER.list_network_instance_ids().contains(&id)
+    MANAGER.instance(id).is_some()
 }
 
 /// 列出当前插件进程拥有的全部 EasyTier 实例 UUID。
 #[flutter_rust_bridge::frb(sync)]
 pub fn list_instance_ids() -> Vec<String> {
     MANAGER
-        .list_network_instance_ids()
+        .instance_ids()
         .into_iter()
         .map(|id| id.to_string())
         .collect()
@@ -220,8 +243,11 @@ dst_addr = "10.126.126.1:80"
 proto = "tcp"
 
 [vpn_portal_config]
-client_cidr = "10.14.14.0/24"
 wireguard_listen = "0.0.0.0:11011"
+
+[[vpn_portal_config.clients]]
+name = "phone"
+virtual_ip = "10.14.14.2/24"
 
 [secure_mode]
 enabled = false

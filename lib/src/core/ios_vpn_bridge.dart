@@ -20,4 +20,7 @@ final class IosVpnBridge {
 
   static Future<String> snapshot() async =>
       (await _channel.invokeMethod<String>('snapshot'))!;
+
+  static Future<String> watchSnapshot() async =>
+      (await _channel.invokeMethod<String>('watchSnapshot'))!;
 }

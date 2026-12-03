@@ -209,7 +209,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         queue.async {
-            do { completionHandler?(try JSONSerialization.data(withJSONObject: self.snapshot())) }
+            let method = String(decoding: messageData, as: UTF8.self) == "watch_snapshot"
+                ? "watch_snapshot" : "snapshot"
+            do {
+                let value = try self.core(["method": method, "id": self.instanceID])
+                completionHandler?(try JSONSerialization.data(withJSONObject: value))
+            }
             catch { completionHandler?(try? JSONSerialization.data(withJSONObject: ["error_msg": error.localizedDescription])) }
         }
     }

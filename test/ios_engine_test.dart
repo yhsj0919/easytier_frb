@@ -51,6 +51,46 @@ void main() {
     expect(engine.listInstanceIds(), isEmpty);
   });
 
+  test('监听分别回传快照和原始事件，普通刷新使用独立查询', () async {
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'status' => 'running',
+        'watchSnapshot' => '{"instance_id":"ios-1","running":true,"core_events":[{"PeerAdded":7}]}',
+        _ => '{"instance_id":"ios-1","running":true}',
+      };
+    });
+    final engine = IosEasyTierEngine();
+    await engine.restore();
+    await engine.getSessionSnapshot('ios-1');
+    final events = await engine.watchSession('ios-1').take(2).toList();
+    expect(events.map((event) => event.kind), ['snapshot', 'core_event']);
+    expect(events.first.json, isNot(contains('core_events')));
+    expect(events.last.json, '{"PeerAdded":7}');
+    expect(calls, [
+      'status',
+      'snapshot',
+      'snapshot',
+      'status',
+      'watchSnapshot',
+    ]);
+  });
+
+  test('快照读取期间断开时重新确认系统 VPN 状态', () async {
+    var status = 'running';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'watchSnapshot') {
+        status = 'stopped';
+        throw PlatformException(code: 'notConnected');
+      }
+      return call.method == 'status' ? status : '{"instance_id":"ios-1"}';
+    });
+    final engine = IosEasyTierEngine();
+    await engine.restore();
+    expect((await engine.watchSession('ios-1').first).kind, 'stopped');
+  });
+
   test('未配置 VPN 时停止全部直接完成', () async {
     messenger.setMockMethodCallHandler(
       channel,

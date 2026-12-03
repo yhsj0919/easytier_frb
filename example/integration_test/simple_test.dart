@@ -21,7 +21,7 @@ void main() {
     final easyTier = await EasyTier.initialize();
     addTearDown(easyTier.dispose);
 
-    expect(easyTier.coreVersion, startsWith('2.6.4-8428a89d'));
+    expect(easyTier.coreVersion, startsWith('2.7.1'));
     expect(easyTier.sessions, isEmpty);
     await easyTier.validate(const EasyTierConfig.fromToml(validToml));
   });
